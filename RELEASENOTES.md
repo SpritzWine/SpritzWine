@@ -1,8 +1,34 @@
 <!--
 Release notes are written on the feature branch, under the "unreleased" header at
 the top. Cutting a release only replaces that header with the version (the
-consumer tag, e.g. "SpritzWine 11.13-5") and starts a fresh unreleased section.
+consumer tag, e.g. "SpritzWine 11.21-6") and starts a fresh unreleased section.
 -->
+
+# SpritzWine 11.21-6
+
+SpritzWine moves from Wine 11.13 to Wine 11.21: eight upstream releases, with
+every SpritzWine feature carried across.
+
+## Changed
+
+- **Wine 11.21 base.** The consumer is the same tier set replayed onto
+  `wine-11.21`. Nothing was dropped on the way.
+- **Rust threadpool follows upstream.** `SetThreadpoolTimerEx` works
+  (`TpSetTimerEx`), and idle pool, wait, timer and I/O threads now linger for
+  60 seconds instead of exiting at once, as Wine 11.21 does: a thread exit
+  runs TLS callbacks, which some copy protection does not survive.
+- **DualSense pairing on the new container-ID scheme.** Wine now lets the PnP
+  manager generate container IDs; the first DualSense pad of a model still
+  gets the fixed ID its audio endpoint reports, so haptics pairing keeps
+  working.
+
+## Fixed
+
+- **Audio clock with the QPC bypass.** Wine 11.21 started treating raw
+  performance-counter ticks as 100 ns units, which is not true once the
+  user-mode bypass is on. Stream position and capture timestamps are scaled
+  by the reported frequency again, without the overflow the old conversion
+  had after a few days of uptime.
 
 # SpritzWine 11.13-5
 

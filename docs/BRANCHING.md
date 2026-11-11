@@ -56,7 +56,7 @@ you want to sip.
                                         │
        GENERATED — never edit           ▼
        ┌──────────────────────────────────────────────────────────────────┐
-       │ spritzwine    = wine-11.13 + the FULL mix                        │  THE ENDEAVOUR
+       │ spritzwine    = wine-11.21 + the FULL mix                        │  THE ENDEAVOUR
        │                 (build + core + glorious + ntdll + fsync +       │  poured, pinned,
        │                  branding)                                       │  what we build
        │                                                                  │
@@ -73,16 +73,16 @@ Answers up front:
 * **Which do I never edit?** Any consumer — they get thrown away and rebuilt. Both of them:
   `spritzwine` and `spritzvalve`.
 * **Which one is the project actually about?** `spritzwine` — the upstream one, with the full
-  mix. It is poured, it is tagged `spritzwine-11.13-5`, and the superproject's `.gitmodules`
+  mix. It is poured, it is tagged `spritzwine-11.21-6`, and the superproject's `.gitmodules`
   pins it: that is the tree you build today. `spritzvalve` is the Valve-based glass that proves
   real games still boot, because games only boot on Valve's tree and a game booting is the gate.
   Both matter; only one is the point.
 * **How do I make a new consumer?** `tools/regenerate.sh <out-branch> <wine-base> <soda-tip>`
   in the SpritzWine superproject. Tag it when you cut a release or pin it — not just because you
   regenerated it. See "Tags".
-* **Why three bases (11.0, 11.12 *and* 11.13)?** See "Three bases" below. Short version: the
+* **Why three bases (11.0, 11.12 *and* 11.21)?** See "Three bases" below. Short version: the
   tiers are authored on wine 11.12 and never move; Valve is frozen on wine 11.0; upstream has
-  moved on to 11.13. Nobody is going to fix that asymmetry — the replay exists precisely so it
+  moved on to 11.21. Nobody is going to fix that asymmetry -- the replay exists precisely so it
   doesn't have to be fixed.
 
 ---
@@ -162,11 +162,11 @@ with games (`soda-ntdll`'s own commit subject says "(spritzwine only)"; battery 
 exists because Windows programs ask how much charge is left and Wine had no good answer — no
 frametime was harmed or improved).
 
-**It exists.** Tagged **`spritzwine-11.13-5`** (commit `43f246a05cd`), the tiers replayed onto
-`winehq/wine-11.13` -- fifteen commits on top of the release (it was six at `-3`, one per tier).
+**It exists.** Tagged **`spritzwine-11.21-6`** (commit `469c10e275f`), the tiers replayed onto
+the `wine-11.21` tag -- sixteen commits on top of the release (it was six at `-3`, one per tier).
 Expect that number to climb as features land; the replay carries whatever the tiers hold. It
 built and it booted. The superproject pins it: `.gitmodules` says
-`branch = spritzwine-11.13-5` and the `wine` gitlink is that commit. It is a consumer like any
+`branch = spritzwine-11.21-6` and the `wine` gitlink is that commit. It is a consumer like any
 other, so it is force-pushed and you never edit it.
 
 The old hand-authored fork is not lost — it is preserved as the annotated tag
@@ -228,7 +228,7 @@ losing game.
 
 ---
 
-## Three bases (11.0, 11.12 and 11.13) — the asymmetry is real
+## Three bases (11.0, 11.12 and 11.21) -- the asymmetry is real
 
 Three numbers, and they play three different roles. Confusing them is the classic mistake, so
 be exact:
@@ -241,19 +241,20 @@ be exact:
   `bleeding-edge` — sits on wine 11.0. `git describe` puts `proton_11.0` at
   `wine-11.0-1190-g2f70bfd4d0f`. There is no newer wine base inside the Proton 11 cycle. Valve
   is not going to hand you one.
-* **11.13 is where upstream is.** `spritzwine-11.13-5` is the tiers replayed onto
-  `winehq/wine-11.13`. This one *does* move — that is the entire point of the upstream glass.
-  Next release it will be 11.14, and the tiers will not have changed.
+* **11.21 is where upstream is.** `spritzwine-11.21-6` is the tiers replayed onto the
+  `wine-11.21` tag. This one *does* move -- that is the entire point of the upstream glass. It
+  was 11.13 before, and the tiers did not move for it; what an eight-release jump does cost is
+  in "Stitch notes".
 
 So `spritzvalve` is *11.12-authored tiers replayed backwards onto an 11.0 tree*, and
-`spritzwine` is *the same tiers replayed forwards onto an 11.13 tree*. Same syrup, poured in
+`spritzwine` is *the same tiers replayed forwards onto an 11.21 tree*. Same syrup, poured in
 two directions. Neither is an accident to be cleaned up; it is the steady state, and it is why
 the replay is a script with a tracked rerere cache rather than a one-off rebase somebody did
 once. A tier authored once now rides two bases and follows upstream for free — that is the
 whole return on the machinery.
 
 The tag naming makes the roles visible: `-11.12-` on the tier set means *authored on*, `-11.0-`
-and `-11.13-` on consumers mean *replayed onto*. See the tag table.
+and `-11.21-` on consumers mean *replayed onto*. See the tag table.
 
 ---
 
@@ -280,8 +281,15 @@ git cherry-pick soda-core..soda-glorious \
                 soda-core..soda-branding
 
 # 2. pour it onto an upstream base
-tools/regenerate.sh spritzwine winehq/wine-11.13 soda-full
+tools/regenerate.sh spritzwine wine-11.21 soda-full
 ```
+
+The manifest's stitch order (`tools/sodactl.toml`) is the authority and has since grown
+`soda-crt` and `soda-perf` at the end. `sodactl stitch soda-full` currently refuses to finish:
+`soda-perf` lands after `soda-ntdll` has already added `-lwine_ntdll` to ntdll's `UNIX_LIBS`,
+so its stitched copy legitimately differs from the tier commit and the tool's patch-id
+postcondition reads that as a lost commit. Until that check learns the difference, run the
+cherry-picks above by hand in the manifest's order.
 
 `soda-full` is a **local scratch branch, deliberately not pushed** — it is a derived artifact,
 regenerated from the tiers in seconds, and pushing it would create a fifth thing people could
@@ -310,7 +318,7 @@ tools/regenerate.sh <output-branch> <wine-base-ref> <soda-tip-ref> [<soda-home-b
 tools/regenerate.sh spritzvalve valve-wine/proton_11.0 soda-branding
 
 # the upstream consumer (full mix, needs the soda-full stitch first):
-tools/regenerate.sh spritzwine winehq/wine-11.13 soda-full
+tools/regenerate.sh spritzwine wine-11.21 soda-full
 ```
 
 What it does, in order:
@@ -359,7 +367,8 @@ meant to be used together, whatever base it sits on.
 
 | Tag | Points at | Means |
 |---|---|---|
-| `spritzwine-11.13-5` | `43f246a05cd` | Generated consumer, replayed **onto** upstream wine 11.13 -- the full mix. What the superproject pins. Re-poured twice since `-3` (`-4`: Bluetooth RFCOMM; `-5`: print portal, own SDP client) without a family cut, so it runs ahead of the `-3` rows below. |
+| `spritzwine-11.21-6` | `469c10e275f` | Generated consumer, replayed **onto** upstream wine 11.21 -- the full mix. What the superproject pins. Cut without a family release, so it runs ahead of the `-3` rows below. |
+| `spritzwine-11.13-5` | `43f246a05cd` | The same on wine 11.13, the previous pin. Kept because things pinned it. |
 | `spritzwine-11.13-3` | `8bf9f2c8e83` | Family release 3 of the same. |
 | `spritzvalve-11.0-3` | `8c00a2018` | Generated consumer, replayed **onto** Proton's wine 11.0. Same commit as `spritzvalve-11.0-1` — the family rolled, this glass did not need re-pouring. |
 | `spritzvalve-11.0-1` | `8c00a2018` | Family release 1 of the same. Kept because things pinned it. |
@@ -370,7 +379,7 @@ meant to be used together, whatever base it sits on.
 | `spritzwine-11.0-0.2.0` | *(superproject)* | The superproject release |
 | `prater-11.0-0.2.0` | *(distribution)* | The shipped build |
 
-Note the two prepositions. `-11.0-` and `-11.13-` on a consumer mean "replayed onto that base";
+Note the two prepositions. `-11.0-` and `-11.21-` on a consumer mean "replayed onto that base";
 `-11.12-` on the tier set means "authored on that base". Same field, different relationship, and
 that is exactly the asymmetry from the previous section made visible in the name.
 
@@ -396,7 +405,7 @@ SHA is written into the superproject's `wine` gitlink, it needs a ref holding it
 next regeneration turns your pin into the error above. So — routine pours, no tag; a pour that
 something pins, tag it before you pin it, even if you are not cutting a release that day.
 `.gitmodules` in the
-superproject sets `branch = spritzwine-11.13-5` for exactly this reason — and the fact that
+superproject sets `branch = spritzwine-11.21-6` for exactly this reason -- and the fact that
 that line used to read `spritzvalve-11.0-1`, and the pin survived the switch without a single
 unfetchable SHA, is the policy paying for itself.
 
@@ -441,6 +450,36 @@ them, resolve them, move on.
   build. The correct blob is `2f56ce03d190c07283f19ae95bd99ccecb955336`; it is identical in
   `soda-branding` and in every consumer tag shipped so far, so you can check your work with
   `git ls-tree <ref> dlls/user32/resources/oic_winlogo.ico`.
+
+**A replayed commit can merge cleanly and still be wrong, and rerere never sees it.** rerere
+only fires on a conflict. When the base renames something a tier's added line uses, git merges
+without a word and the build breaks later, or does not break and misbehaves. Two cases are
+known, and `tools/replay-fixups.sh` holds both; run it as the rebase's `exec` step after every
+replayed commit (it amends that commit, and is a no-op on a base that needs neither):
+
+* `dlls/mountmgr.sys/device.c`: wine 11.16 moved `unix_mount` from `struct disk_device` to
+  `struct volume`. The soda-core mountmgr commit still says `disk_device->unix_mount`.
+* `configure`: a textual merge of the generated file mixes generator versions, and two of the
+  four commits that touch it do not even stop. The script regenerates it with `autoreconf -f`,
+  but only when the host's autoconf is the version the base's own `configure` was generated
+  by. wine-11.21 is Autoconf 2.73; the CI image has 2.72, so pour on a host with 2.73.
+
+`tools/regenerate.sh` passes the script to the rebase itself. `sodactl regen` does not yet: it
+runs a plain rebase, and with a warm rr-cache it never stops, so its result has the mountmgr
+break and a mixed `configure`. Until it grows an exec step, pour with `regenerate.sh`, or
+start with `sodactl regen` and at its first stop add `exec ../tools/replay-fixups.sh` after
+every remaining `pick` in the rebase todo. A host whose autoconf does not match the base's
+makes the script fail the replay instead of committing the mixed file. If a new case of this
+class turns up, prefer reshaping the tier commit so that the base's change *conflicts* with it
+(rerere can then hold the answer) over adding a third fixup: the audio commit on `soda-perf`
+is a helper function rather than open-coded sites for exactly that reason.
+
+**The generated protocol files are regenerated, never merged.** When `server/protocol.def`
+conflicts (soda-fsync appends requests where upstream appends its own), resolve that file by
+hand, take the base's `include/wine/server_protocol.h`, `server/request_handlers.h` and
+`server/request_trace.h`, and run `./tools/make_requests` from the wine root. It bumps
+`SERVER_PROTOCOL_VERSION` from the base's number; starting from the tier's side would produce
+a version below the base's.
 
 **`soda-ntdll` guts `dlls/ntdll/threadpool.c` but keeps the file.** It removes 2797 lines,
 the whole `Tp*` implementation, which the Rust crate `wine_ntdll_pe`
