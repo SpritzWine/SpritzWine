@@ -41,9 +41,12 @@ persist_cache() { cp -a "$GIT_CACHE/." "$TRACKED_CACHE/" 2>/dev/null || true; }
 # 2. Point the output branch at the soda tip, then rebase THAT branch onto the wine
 #    base. Never rebase the soda ref itself — tiers stay authored on their home base.
 git checkout -B "$OUT_BRANCH" "$SODA_REF"
-if ! git rebase --onto "$BASE_REF" "$SODA_HOME_BASE" "$OUT_BRANCH"; then
+# replay-fixups.sh amends each replayed commit that merged cleanly but is wrong on
+# this base; rerere cannot hold those. A failed exec stops the rebase like a conflict.
+if ! git rebase --exec "$(printf '%q' "$SCRIPT_DIR/replay-fixups.sh")" \
+        --onto "$BASE_REF" "$SODA_HOME_BASE" "$OUT_BRANCH"; then
     echo
-    echo ">> Unresolved conflict rerere did not know. Resolve it, 'git rebase --continue',"
+    echo ">> Unresolved conflict rerere did not know (or a failed fixup). Resolve it, 'git rebase --continue',"
     echo ">> then re-run this script to capture the new resolution into $TRACKED_CACHE."
     persist_cache   # share partial progress even on a stop
     exit 1
