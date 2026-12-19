@@ -81,6 +81,14 @@ pub struct PrintChoice {
     pub output_file: Option<String>,
 }
 
+/// A strictly decoded v2 choice. The declared format is kept separate from the
+/// legacy choice so the routing policy can detect extension/format conflicts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintChoiceV2 {
+    pub choice: PrintChoice,
+    pub output_format: Option<String>,
+}
+
 pub enum PrintOutcome {
     Chosen(PrintChoice),
     Cancelled,
@@ -243,6 +251,64 @@ pub fn choice_from_results(results: &Value) -> Option<PrintChoice> {
         paper_height: mm_to_tenths(setup.get("Height")),
         output_file,
     })
+}
+
+/// Decode the security-sensitive part of a v2 PreparePrint reply. Unlike the
+/// legacy mapper, this requires a present settings dictionary and rejects
+/// duplicate/ambiguous fields, empty routing values, bad tokens, remote or
+/// malformed URIs, and a declared output format without a usable URI. An empty
+/// settings dictionary is a valid physical-printer choice; an absent one is not.
+pub fn choice_from_results_v2(results: &Value) -> Result<PrintChoiceV2, ()> {
+    if !matches!(results, Value::Dict(_)) {
+        return Err(());
+    }
+    let token = match unique_get(results, "token")? {
+        Some(Value::U32(token)) if *token != 0 => *token,
+        _ => return Err(()),
+    };
+    let settings = match unique_get(results, "settings")? {
+        Some(value @ Value::Dict(_)) => value,
+        _ => return Err(()),
+    };
+    if let Some(value) = unique_get(results, "page-setup")? {
+        if !matches!(value, Value::Dict(_)) {
+            return Err(());
+        }
+    }
+
+    let output_uri = optional_string(unique_get(settings, "output-uri")?)?;
+    let output_format = optional_string(unique_get(settings, "output-file-format")?)?;
+    if let Some(format) = output_format.as_deref() {
+        if !format.is_ascii() || format.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+            return Err(());
+        }
+    }
+    if output_uri.is_none() && output_format.is_some() {
+        return Err(());
+    }
+    let output_file = match output_uri {
+        Some(uri) => Some(convert::file_uri_to_path_strict(&uri).ok_or(())?),
+        None => None,
+    };
+
+    // Reuse the established DEVMODE mapping only after the routing fields have
+    // passed the strict checks above.
+    let mut choice = choice_from_results(results).ok_or(())?;
+    choice.token = token;
+    choice.output_file = output_file;
+    Ok(PrintChoiceV2 { choice, output_format })
+}
+
+fn unique_get<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>, ()> {
+    value.get_unique(key)
+}
+
+fn optional_string(value: Option<&Value>) -> Result<Option<String>, ()> {
+    match value {
+        None => Ok(None),
+        Some(Value::Str(s)) if !s.is_empty() => Ok(Some(s.clone())),
+        Some(_) => Err(()),
+    }
 }
 
 fn mm_to_tenths(v: Option<&Value>) -> u32 {
@@ -423,5 +489,79 @@ mod tests {
         assert_eq!(page_setup_hints(&req), vec![("Orientation".to_string(), s("landscape"))]);
         assert!(settings_hints(&PrintRequest::default()).is_empty());
         assert!(page_setup_hints(&PrintRequest::default()).is_empty());
+    }
+
+    #[test]
+    fn v2_parser_accepts_physical_and_local_file_choices() {
+        let physical = choice_from_results_v2(&dict(&[
+            ("settings", dict(&[])),
+            ("token", Value::U32(1)),
+        ]))
+        .unwrap();
+        assert_eq!(physical.choice.output_file, None);
+        assert_eq!(physical.output_format, None);
+
+        let file = dict(&[
+            (
+                "settings",
+                dict(&[
+                    ("output-uri", s("file:///tmp/out%20dir/job.ps")),
+                    ("output-file-format", s("PS")),
+                ]),
+            ),
+            ("token", Value::U32(9)),
+        ]);
+        let choice = choice_from_results_v2(&file).unwrap();
+        assert_eq!(choice.choice.token, 9);
+        assert_eq!(choice.choice.output_file.as_deref(), Some("/tmp/out dir/job.ps"));
+        assert_eq!(choice.output_format.as_deref(), Some("PS"));
+    }
+
+    #[test]
+    fn v2_parser_rejects_bad_or_ambiguous_routing_data() {
+        let bad_replies = vec![
+            dict(&[]),
+            dict(&[("token", Value::U32(1))]),
+            dict(&[("token", Value::U32(0))]),
+            dict(&[("token", Value::I32(1))]),
+            dict(&[
+                ("settings", dict(&[("output-uri", s(""))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                ("settings", dict(&[("output-file-format", s(""))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                ("settings", dict(&[("output-uri", s("file://remote/tmp/a.ps"))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                ("settings", dict(&[("output-uri", s("file:///tmp/%zz.ps"))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                ("settings", dict(&[("output-file-format", s("pdf"))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                ("settings", dict(&[("output-uri", Value::Bool(true))])),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[
+                (
+                    "settings",
+                    dict(&[
+                        ("output-uri", s("file:///tmp/a.ps")),
+                        ("output-uri", s("file:///tmp/b.ps")),
+                    ]),
+                ),
+                ("token", Value::U32(1)),
+            ]),
+            dict(&[("token", Value::U32(1)), ("token", Value::U32(2))]),
+        ];
+        for reply in bad_replies {
+            assert!(choice_from_results_v2(&reply).is_err());
+        }
     }
 }
