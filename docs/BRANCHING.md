@@ -73,7 +73,7 @@ Answers up front:
 * **Which do I never edit?** Any consumer — they get thrown away and rebuilt. Both of them:
   `spritzwine` and `spritzvalve`.
 * **Which one is the project actually about?** `spritzwine` — the upstream one, with the full
-  mix. It is poured, it is tagged `spritzwine-11.21-6`, and the superproject's `.gitmodules`
+  mix. It is poured, it is tagged `spritzwine-11.21-7`, and the superproject's `.gitmodules`
   pins it: that is the tree you build today. `spritzvalve` is the Valve-based glass that proves
   real games still boot, because games only boot on Valve's tree and a game booting is the gate.
   Both matter; only one is the point.
@@ -162,11 +162,10 @@ with games (`soda-ntdll`'s own commit subject says "(spritzwine only)"; battery 
 exists because Windows programs ask how much charge is left and Wine had no good answer — no
 frametime was harmed or improved).
 
-**It exists.** Tagged **`spritzwine-11.21-6`** (commit `469c10e275f`), the tiers replayed onto
-the `wine-11.21` tag -- sixteen commits on top of the release (it was six at `-3`, one per tier).
-Expect that number to climb as features land; the replay carries whatever the tiers hold. It
-built and it booted. The superproject pins it: `.gitmodules` says
-`branch = spritzwine-11.21-6` and the `wine` gitlink is that commit. It is a consumer like any
+The superproject pins **`spritzwine-11.21-7`** (commit `52b72051b27`), the Wine 11.21
+consumer with the print v2 and mfplat changes. The previous `-6` consumer built and booted.
+The Prater runtime results cover the Valve consumer, not this upstream build. `.gitmodules`
+says `branch = spritzwine-11.21-7` and the `wine` gitlink is that commit. It is a consumer like any
 other, so it is force-pushed and you never edit it.
 
 The old hand-authored fork is not lost — it is preserved as the annotated tag
@@ -241,7 +240,7 @@ be exact:
   `bleeding-edge` — sits on wine 11.0. `git describe` puts `proton_11.0` at
   `wine-11.0-1190-g2f70bfd4d0f`. There is no newer wine base inside the Proton 11 cycle. Valve
   is not going to hand you one.
-* **11.21 is where upstream is.** `spritzwine-11.21-6` is the tiers replayed onto the
+* **11.21 is where upstream is.** `spritzwine-11.21-7` is the tiers replayed onto the
   `wine-11.21` tag. This one *does* move -- that is the entire point of the upstream glass. It
   was 11.13 before, and the tiers did not move for it; what an eight-release jump does cost is
   in "Stitch notes".
@@ -367,7 +366,9 @@ meant to be used together, whatever base it sits on.
 
 | Tag | Points at | Means |
 |---|---|---|
-| `spritzwine-11.21-6` | `469c10e275f` | Generated consumer, replayed **onto** upstream wine 11.21 -- the full mix. What the superproject pins. Cut without a family release, so it runs ahead of the `-3` rows below. |
+| `spritzwine-11.21-7` | `52b72051b27` | Upstream Wine 11.21 consumer pinned by `feature/wine-11.21`. |
+| `spritzvalve-11.0-5` | `59b506ca508` | Valve performance consumer pinned by the Prater line. |
+| `spritzwine-11.21-6` | `469c10e275f` | Previous Wine 11.21 consumer. |
 | `spritzwine-11.13-5` | `43f246a05cd` | The same on wine 11.13, the previous pin. Kept because things pinned it. |
 | `spritzwine-11.13-3` | `8bf9f2c8e83` | Family release 3 of the same. |
 | `spritzvalve-11.0-3` | `8c00a2018` | Generated consumer, replayed **onto** Proton's wine 11.0. Same commit as `spritzvalve-11.0-1` — the family rolled, this glass did not need re-pouring. |
@@ -405,7 +406,7 @@ SHA is written into the superproject's `wine` gitlink, it needs a ref holding it
 next regeneration turns your pin into the error above. So — routine pours, no tag; a pour that
 something pins, tag it before you pin it, even if you are not cutting a release that day.
 `.gitmodules` in the
-superproject sets `branch = spritzwine-11.21-6` for exactly this reason -- and the fact that
+superproject sets `branch = spritzwine-11.21-7` for exactly this reason -- and the fact that
 that line used to read `spritzvalve-11.0-1`, and the pin survived the switch without a single
 unfetchable SHA, is the policy paying for itself.
 
