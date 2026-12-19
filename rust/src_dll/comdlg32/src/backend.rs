@@ -7,7 +7,7 @@
 //! see its module-level NOTE for when/why a `zbus`-based backend would be added
 //! instead.
 
-use crate::print::{DeliveryOutcome, PrintOutcome, PrintRequest};
+use crate::print::{DeliveryOutcome, PrintChoiceV2, PrintOutcome, PrintRequest};
 
 /// A decoded D-Bus value, as far as the portal replies need. Produced by the
 /// transport, consumed by the pure mapping code so that code stays testable
@@ -34,6 +34,18 @@ impl Value {
             Value::Dict(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
+    }
+
+    pub fn get_unique(&self, key: &str) -> Result<Option<&Value>, ()> {
+        let Value::Dict(entries) = self else {
+            return Err(());
+        };
+        let mut matches = entries.iter().filter(|(candidate, _)| candidate == key);
+        let first = matches.next().map(|(_, value)| value);
+        if matches.next().is_some() {
+            return Err(());
+        }
+        Ok(first)
     }
 
     pub fn as_str(&self) -> Option<&str> {
@@ -80,6 +92,8 @@ pub struct FileChooserRequest {
     pub filters: Vec<(String, Vec<String>)>,
     /// 0-based index into `filters` to pre-select, if any.
     pub current_filter: Option<usize>,
+    /// Require exact Response and selection shapes for the v2 save route.
+    pub strict: bool,
 }
 
 /// Outcome of showing the chooser.
@@ -97,6 +111,9 @@ pub enum FileChooserOutcome {
     /// No usable portal on the bus: the caller should fall back to Wine's own
     /// dialog.
     Unsupported,
+    NoAnswer,
+    Failed,
+    Invalid,
 }
 
 /// A transport that can show a host file chooser and report what was picked.
@@ -112,8 +129,33 @@ pub trait PrintBackend {
     fn print_file(&self, path: &str, title: &str, token: Option<u32>) -> DeliveryOutcome;
 }
 
+/// Strict outcomes used only by the v2 ABI. In particular, no-answer is not a
+/// successful delivery and an explicit portal failure is not "unsupported".
+pub enum PrintOutcomeV2 {
+    Chosen(PrintChoiceV2),
+    Cancelled,
+    /// The portal was unavailable before it could present a choice.
+    Unsupported,
+    NoAnswer,
+    Failed,
+}
+
+pub enum DeliveryOutcomeV2 {
+    Delivered,
+    Cancelled,
+    NoAnswer,
+    Failed,
+}
+
+/// V2 delivery receives the already checked, rewound file so the bytes whose
+/// PostScript magic was checked are the bytes handed to the portal.
+pub trait PrintBackendV2 {
+    fn prepare_print_v2(&self, request: &PrintRequest) -> PrintOutcomeV2;
+    fn print_file_v2(&self, file: &std::fs::File, title: &str, token: u32) -> DeliveryOutcomeV2;
+}
+
 /// The active backend. This is the single seam point: swapping transports (e.g.
 /// to a future `zbus` backend) is a change here, not across the crate.
-pub fn active() -> &'static (impl FileChooserBackend + PrintBackend) {
+pub fn active() -> &'static (impl FileChooserBackend + PrintBackend + PrintBackendV2) {
     crate::backend_libdbus::backend()
 }

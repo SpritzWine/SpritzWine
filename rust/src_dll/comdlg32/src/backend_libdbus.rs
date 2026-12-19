@@ -28,7 +28,10 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::backend::{FileChooserBackend, FileChooserOutcome, FileChooserRequest, PrintBackend, Value};
+use crate::backend::{
+    DeliveryOutcomeV2, FileChooserBackend, FileChooserOutcome, FileChooserRequest, PrintBackend,
+    PrintBackendV2, PrintOutcomeV2, Value,
+};
 use crate::print::{self, DeliveryOutcome, PrintOutcome, PrintRequest};
 use std::os::fd::AsRawFd;
 
@@ -106,6 +109,10 @@ struct Libdbus {
     message_iter_next: unsafe extern "C" fn(*mut DBusMessageIter) -> DBusBool,
     message_iter_get_arg_type: unsafe extern "C" fn(*mut DBusMessageIter) -> c_int,
     message_iter_get_element_type: unsafe extern "C" fn(*mut DBusMessageIter) -> c_int,
+    message_iter_get_signature: Option<
+        unsafe extern "C" fn(*mut DBusMessageIter) -> *mut c_char,
+    >,
+    dbus_free: Option<unsafe extern "C" fn(*mut c_void)>,
     message_iter_recurse: unsafe extern "C" fn(*mut DBusMessageIter, *mut DBusMessageIter),
     message_iter_get_basic: unsafe extern "C" fn(*mut DBusMessageIter, *mut c_void),
     connection_read_write: unsafe extern "C" fn(*mut DBusConnection, c_int) -> DBusBool,
@@ -145,6 +152,16 @@ fn load_libdbus() -> Option<Libdbus> {
                 std::mem::transmute(p)
             }};
         }
+        macro_rules! optional_sym {
+            ($name:literal) => {{
+                let p = dlsym(handle, concat!($name, "\0").as_ptr() as *const c_char);
+                if p.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute(p))
+                }
+            }};
+        }
 
         Some(Libdbus {
             error_init: sym!("dbus_error_init"),
@@ -167,6 +184,8 @@ fn load_libdbus() -> Option<Libdbus> {
             message_iter_next: sym!("dbus_message_iter_next"),
             message_iter_get_arg_type: sym!("dbus_message_iter_get_arg_type"),
             message_iter_get_element_type: sym!("dbus_message_iter_get_element_type"),
+            message_iter_get_signature: optional_sym!("dbus_message_iter_get_signature"),
+            dbus_free: optional_sym!("dbus_free"),
             message_iter_recurse: sym!("dbus_message_iter_recurse"),
             message_iter_get_basic: sym!("dbus_message_iter_get_basic"),
             connection_read_write: sym!("dbus_connection_read_write"),
@@ -207,6 +226,9 @@ const RESPONSE_SUCCESS: u32 = 0;
 
 impl FileChooserBackend for LibDbusBackend {
     fn run(&self, req: &FileChooserRequest) -> FileChooserOutcome {
+        if req.strict && (!req.save || req.multiple || req.directory) {
+            return FileChooserOutcome::Invalid;
+        }
         let Some(lib) = libdbus() else {
             return FileChooserOutcome::Unsupported;
         };
@@ -214,33 +236,98 @@ impl FileChooserBackend for LibDbusBackend {
         let reply = unsafe {
             call_portal(lib, FILECHOOSER_IFACE, method, |lib, top| append_file_chooser_args(lib, top, req))
         };
-        match reply {
-            Err(Failure::Unsupported) => FileChooserOutcome::Unsupported,
-            Err(Failure::NoAnswer) => FileChooserOutcome::Cancelled,
-            Ok(reply) if reply.code != RESPONSE_SUCCESS => FileChooserOutcome::Cancelled,
-            Ok(reply) => {
-                let uris: Vec<String> = match reply.results.get("uris") {
-                    Some(Value::Array(items)) => {
-                        items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                if uris.is_empty() {
-                    return FileChooserOutcome::Cancelled;
-                }
-                // `current_filter` is a `(sa(us))`; match the request's filters
-                // on its name.
-                let filter_index = match reply.results.get("current_filter") {
-                    Some(Value::Struct(fields)) => fields
-                        .first()
-                        .and_then(Value::as_str)
-                        .and_then(|name| req.filters.iter().position(|(label, _)| label == name)),
-                    _ => None,
-                };
-                FileChooserOutcome::Chosen { uris, filter_index }
-            }
+        if req.strict {
+            file_chooser_v2_from_reply(reply, req)
+        } else {
+            file_chooser_legacy_from_reply(reply, req)
         }
     }
+}
+
+fn file_chooser_legacy_from_reply(
+    reply: Result<Reply, Failure>,
+    req: &FileChooserRequest,
+) -> FileChooserOutcome {
+    match reply {
+        Err(Failure::Unsupported | Failure::Failed | Failure::InvalidMethodReply) => {
+            FileChooserOutcome::Unsupported
+        }
+        Err(Failure::NoAnswer | Failure::InvalidResponse) => FileChooserOutcome::Cancelled,
+        Ok(reply) if reply.code != RESPONSE_SUCCESS => FileChooserOutcome::Cancelled,
+        Ok(reply) => {
+            let results = reply.legacy_results();
+            let uris: Vec<String> = match results.get("uris") {
+                Some(Value::Array(items)) => {
+                    items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+                }
+                _ => Vec::new(),
+            };
+            if uris.is_empty() {
+                return FileChooserOutcome::Cancelled;
+            }
+            // `current_filter` is a `(sa(us))`; match the request's filters
+            // on its name.
+            let filter_index = match results.get("current_filter") {
+                Some(Value::Struct(fields)) => fields
+                    .first()
+                    .and_then(Value::as_str)
+                    .and_then(|name| req.filters.iter().position(|(label, _)| label == name)),
+                _ => None,
+            };
+            FileChooserOutcome::Chosen { uris, filter_index }
+        }
+    }
+}
+
+fn file_chooser_v2_from_reply(
+    reply: Result<Reply, Failure>,
+    req: &FileChooserRequest,
+) -> FileChooserOutcome {
+    match reply {
+        Err(Failure::Unsupported) => FileChooserOutcome::Unsupported,
+        Err(Failure::NoAnswer) => FileChooserOutcome::NoAnswer,
+        Err(_) => FileChooserOutcome::Failed,
+        Ok(reply) if reply.v2_results().is_none() => FileChooserOutcome::Invalid,
+        Ok(reply) if reply.code == 1 => FileChooserOutcome::Cancelled,
+        Ok(reply) if reply.code != RESPONSE_SUCCESS => FileChooserOutcome::Failed,
+        Ok(reply) => match reply.v2_results() {
+            Some(results) => match strict_file_chooser_results(results, req) {
+                Ok((uris, filter_index)) => FileChooserOutcome::Chosen { uris, filter_index },
+                Err(_) => FileChooserOutcome::Invalid,
+            },
+            None => FileChooserOutcome::Invalid,
+        },
+    }
+}
+
+fn strict_file_chooser_results(
+    results: &Value,
+    req: &FileChooserRequest,
+) -> Result<(Vec<String>, Option<usize>), ()> {
+    let uri = match results.get_unique("uris")? {
+        Some(Value::Array(items)) if items.len() == 1 => match &items[0] {
+            Value::Str(uri) if !uri.is_empty() => uri.clone(),
+            _ => return Err(()),
+        },
+        _ => return Err(()),
+    };
+    let filter_index = match results.get_unique("current_filter")? {
+        None => None,
+        Some(Value::Struct(fields)) if fields.len() == 2 => {
+            let name = fields[0].as_str().ok_or(())?;
+            if !matches!(fields[1], Value::Array(_)) {
+                return Err(());
+            }
+            Some(
+                req.filters
+                    .iter()
+                    .position(|(label, _)| label == name)
+                    .ok_or(())?,
+            )
+        }
+        _ => return Err(()),
+    };
+    Ok((vec![uri], filter_index))
 }
 
 impl PrintBackend for LibDbusBackend {
@@ -252,10 +339,12 @@ impl PrintBackend for LibDbusBackend {
             call_portal(lib, PRINT_IFACE, c"PreparePrint", |lib, top| append_prepare_print_args(lib, top, req))
         };
         match reply {
-            Err(Failure::Unsupported) => PrintOutcome::Unsupported,
-            Err(Failure::NoAnswer) => PrintOutcome::Cancelled,
+            Err(Failure::Unsupported | Failure::Failed | Failure::InvalidMethodReply) => {
+                PrintOutcome::Unsupported
+            }
+            Err(Failure::NoAnswer | Failure::InvalidResponse) => PrintOutcome::Cancelled,
             Ok(reply) if reply.code != RESPONSE_SUCCESS => PrintOutcome::Cancelled,
-            Ok(reply) => match print::choice_from_results(&reply.results) {
+            Ok(reply) => match print::choice_from_results(&reply.legacy_results()) {
                 Some(choice) => PrintOutcome::Chosen(choice),
                 None => PrintOutcome::Cancelled,
             },
@@ -275,11 +364,70 @@ impl PrintBackend for LibDbusBackend {
             })
         };
         match reply {
-            Err(Failure::Unsupported) => DeliveryOutcome::Unsupported,
+            Err(Failure::Unsupported | Failure::Failed | Failure::InvalidMethodReply) => {
+                DeliveryOutcome::Unsupported
+            }
             // A dropped bus after the call went out, or an unreadable
             // response: the backend may well have printed, do not re-deliver.
-            Err(Failure::NoAnswer) | Ok(_) => DeliveryOutcome::Delivered,
+            Err(Failure::NoAnswer | Failure::InvalidResponse) | Ok(_) => DeliveryOutcome::Delivered,
         }
+    }
+}
+
+impl PrintBackendV2 for LibDbusBackend {
+    fn prepare_print_v2(&self, req: &PrintRequest) -> PrintOutcomeV2 {
+        let Some(lib) = libdbus() else {
+            return PrintOutcomeV2::Unsupported;
+        };
+        let reply = unsafe {
+            call_portal(lib, PRINT_IFACE, c"PreparePrint", |lib, top| {
+                append_prepare_print_args(lib, top, req)
+            })
+        };
+        match reply {
+            Err(Failure::Unsupported) => PrintOutcomeV2::Unsupported,
+            Err(Failure::NoAnswer) => PrintOutcomeV2::NoAnswer,
+            Err(Failure::Failed | Failure::InvalidMethodReply | Failure::InvalidResponse) => {
+                PrintOutcomeV2::Failed
+            }
+            Ok(reply) if reply.v2_results().is_none() => PrintOutcomeV2::Failed,
+            Ok(reply) if reply.code == 1 => PrintOutcomeV2::Cancelled,
+            Ok(reply) if reply.code != RESPONSE_SUCCESS => PrintOutcomeV2::Failed,
+            Ok(reply) => match reply.v2_results() {
+                Some(results) => match print::choice_from_results_v2(results) {
+                    Ok(choice) => PrintOutcomeV2::Chosen(choice),
+                    Err(_) => PrintOutcomeV2::Failed,
+                },
+                None => PrintOutcomeV2::Failed,
+            },
+        }
+    }
+
+    fn print_file_v2(&self, file: &std::fs::File, title: &str, token: u32) -> DeliveryOutcomeV2 {
+        let Some(lib) = libdbus() else {
+            return DeliveryOutcomeV2::Failed;
+        };
+        let reply = unsafe {
+            call_portal(lib, PRINT_IFACE, c"Print", |lib, top| {
+                append_print_args_v2(lib, top, title, file.as_raw_fd(), token)
+            })
+        };
+        match reply {
+            Err(Failure::NoAnswer) => DeliveryOutcomeV2::NoAnswer,
+            Err(_) => DeliveryOutcomeV2::Failed,
+            Ok(reply) => delivery_v2_from_reply(reply),
+        }
+    }
+}
+
+fn delivery_v2_from_reply(reply: Reply) -> DeliveryOutcomeV2 {
+    if reply.v2_results().is_none() {
+        return DeliveryOutcomeV2::Failed;
+    }
+    match reply.code {
+        RESPONSE_SUCCESS => DeliveryOutcomeV2::Delivered,
+        1 => DeliveryOutcomeV2::Cancelled,
+        _ => DeliveryOutcomeV2::Failed,
     }
 }
 
@@ -289,14 +437,41 @@ impl PrintBackend for LibDbusBackend {
 
 struct Reply {
     code: u32,
-    results: Value,
+    results: Option<Value>,
+    wire_valid: bool,
+}
+
+impl Reply {
+    /// Legacy consumers historically treated a missing results argument as an
+    /// empty dictionary. Keep that default at the legacy boundary, not in the
+    /// wire parser used by strict v2.
+    fn legacy_results(&self) -> Value {
+        self.results
+            .clone()
+            .unwrap_or_else(|| Value::Dict(Vec::new()))
+    }
+
+    fn v2_results(&self) -> Option<&Value> {
+        if !self.wire_valid {
+            return None;
+        }
+        self.results
+            .as_ref()
+            .filter(|results| matches!(results, Value::Dict(_)))
+    }
 }
 
 enum Failure {
-    /// No bus, no portal service, malformed reply: fall back to Wine's dialog.
+    /// No bus or no portal service before a choice was made.
     Unsupported,
-    /// The bus went away or the portal never answered: treat as cancelled.
+    /// The bus went away or the portal never answered.
     NoAnswer,
+    /// An explicit D-Bus or local transport failure.
+    Failed,
+    /// The method reply did not contain a usable request handle.
+    InvalidMethodReply,
+    /// The Response signal was malformed.
+    InvalidResponse,
 }
 
 unsafe fn call_portal(
@@ -336,12 +511,12 @@ unsafe fn call_on_connection(
     let rule = c"type='signal',interface='org.freedesktop.portal.Request',member='Response'";
     (lib.bus_add_match)(conn, rule.as_ptr(), err);
     if (lib.error_is_set)(err) != 0 {
-        return Err(Failure::Unsupported);
+        return Err(Failure::Failed);
     }
 
     let msg = (lib.message_new_method_call)(PORTAL_DEST.as_ptr(), PORTAL_PATH.as_ptr(), iface.as_ptr(), method.as_ptr());
     if msg.is_null() {
-        return Err(Failure::Unsupported);
+        return Err(Failure::Failed);
     }
     let mut top = DBusMessageIter::new();
     (lib.message_iter_init_append)(msg, &mut top);
@@ -352,21 +527,40 @@ unsafe fn call_on_connection(
     let reply = (lib.connection_send_with_reply_and_block)(conn, msg, 25_000, err);
     (lib.message_unref)(msg);
     if reply.is_null() || (lib.error_is_set)(err) != 0 {
-        // No portal service on the bus, etc. -> fall back to Wine's dialog.
         if !reply.is_null() {
             (lib.message_unref)(reply);
         }
-        return Err(Failure::Unsupported);
+        return Err(if error_is_unavailable(err) {
+            Failure::Unsupported
+        } else {
+            Failure::Failed
+        });
     }
 
     let handle = read_object_path(lib, reply);
     (lib.message_unref)(reply);
-    let handle = handle.ok_or(Failure::Unsupported)?;
+    let handle = handle.ok_or(Failure::InvalidMethodReply)?;
 
-    wait_for_response(lib, conn, &handle).ok_or(Failure::NoAnswer)
+    wait_for_response(lib, conn, &handle)
 }
 
-unsafe fn wait_for_response(lib: &Libdbus, conn: *mut DBusConnection, handle: &str) -> Option<Reply> {
+unsafe fn error_is_unavailable(err: *const DBusError) -> bool {
+    let name = unsafe { (*err).name };
+    if name.is_null() {
+        return false;
+    }
+    let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+    matches!(
+        name.as_ref(),
+        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+    )
+}
+
+unsafe fn wait_for_response(
+    lib: &Libdbus,
+    conn: *mut DBusConnection,
+    handle: &str,
+) -> Result<Reply, Failure> {
     // Cap the wait so a wedged portal can't hang the app forever.
     let deadline = Instant::now() + Duration::from_secs(600);
     loop {
@@ -380,18 +574,18 @@ unsafe fn wait_for_response(lib: &Libdbus, conn: *mut DBusConnection, handle: &s
             if is_response && signal_path_matches(lib, msg, handle) {
                 let reply = parse_response(lib, msg);
                 (lib.message_unref)(msg);
-                return reply;
+                return reply.ok_or(Failure::InvalidResponse);
             }
             (lib.message_unref)(msg);
         }
 
         if Instant::now() >= deadline {
-            return None;
+            return Err(Failure::NoAnswer);
         }
         // Pull I/O without dispatching (we read the queue ourselves). FALSE
         // means the connection dropped.
         if (lib.connection_read_write)(conn, 250) == 0 {
-            return None;
+            return Err(Failure::NoAnswer);
         }
     }
 }
@@ -401,22 +595,57 @@ unsafe fn signal_path_matches(lib: &Libdbus, msg: *mut DBusMessage, handle: &str
     !path.is_null() && CStr::from_ptr(path).to_bytes() == handle.as_bytes()
 }
 
-/// `Response(u code, a{sv} results)`.
+/// Parse the legacy value representation while retaining the exact wire shape
+/// for strict v2 consumers.
 unsafe fn parse_response(lib: &Libdbus, msg: *mut DBusMessage) -> Option<Reply> {
     let mut iter = DBusMessageIter::new();
     if (lib.message_iter_init)(msg, &mut iter) == 0 {
         return None;
     }
+    let code_signature = iter_signature(lib, &mut iter);
     let code = match read_value(lib, &mut iter) {
         Value::U32(code) => code,
         _ => return None,
     };
-    let results = if (lib.message_iter_next)(&mut iter) != 0 {
-        read_value(lib, &mut iter)
+    let has_results = (lib.message_iter_next)(&mut iter) != 0;
+    let (results, results_signature) = if has_results {
+        let signature = iter_signature(lib, &mut iter);
+        (Some(read_value(lib, &mut iter)), signature)
     } else {
-        Value::Dict(Vec::new())
+        (None, None)
     };
-    Some(Reply { code, results })
+    let trailing = (lib.message_iter_next)(&mut iter) != 0;
+    let wire_valid = strict_response_shape(
+        code_signature.as_deref(),
+        results_signature.as_deref(),
+        has_results,
+        trailing,
+    );
+    Some(Reply { code, results, wire_valid })
+}
+
+fn strict_response_shape(
+    code_signature: Option<&str>,
+    results_signature: Option<&str>,
+    has_results: bool,
+    trailing: bool,
+) -> bool {
+    has_results
+        && !trailing
+        && code_signature == Some("u")
+        && results_signature == Some("a{sv}")
+}
+
+unsafe fn iter_signature(lib: &Libdbus, iter: &mut DBusMessageIter) -> Option<String> {
+    let get_signature = lib.message_iter_get_signature?;
+    let free = lib.dbus_free?;
+    let signature = get_signature(iter);
+    if signature.is_null() {
+        return None;
+    }
+    let value = CStr::from_ptr(signature).to_string_lossy().into_owned();
+    free(signature as *mut c_void);
+    Some(value)
 }
 
 unsafe fn read_object_path(lib: &Libdbus, msg: *mut DBusMessage) -> Option<String> {
@@ -567,6 +796,21 @@ unsafe fn append_prepare_print_args(lib: &Libdbus, top: &mut DBusMessageIter, re
 /// `Print(s parent, s title, h fd, a{sv} options)`. libdbus duplicates the fd
 /// into the message, so the caller keeps ownership of `fd`.
 unsafe fn append_print_args(lib: &Libdbus, top: &mut DBusMessageIter, title: &str, fd: c_int, token: Option<u32>) {
+    append_print_args_inner(lib, top, title, fd, token, false);
+}
+
+unsafe fn append_print_args_v2(lib: &Libdbus, top: &mut DBusMessageIter, title: &str, fd: c_int, token: u32) {
+    append_print_args_inner(lib, top, title, fd, Some(token), true);
+}
+
+unsafe fn append_print_args_inner(
+    lib: &Libdbus,
+    top: &mut DBusMessageIter,
+    title: &str,
+    fd: c_int,
+    token: Option<u32>,
+    strict_ps: bool,
+) {
     append_string(lib, top, NO_PARENT);
     append_string(lib, top, title);
     (lib.message_iter_append_basic)(top, DBUS_TYPE_UNIX_FD, &fd as *const c_int as *const c_void);
@@ -577,6 +821,12 @@ unsafe fn append_print_args(lib: &Libdbus, top: &mut DBusMessageIter, title: &st
     ];
     if let Some(token) = token {
         options.push(("token".to_string(), Value::U32(token)));
+    }
+    if strict_ps {
+        options.push((
+            "supported_output_file_formats".to_string(),
+            Value::Array(vec![Value::Str("ps".into())]),
+        ));
     }
     append_sv_dict(lib, top, &options);
 }
@@ -735,4 +985,352 @@ unsafe fn append_opt_byte_array(lib: &Libdbus, options: &mut DBusMessageIter, ke
             (lib.message_iter_close_container)(var, &mut arr);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(
+        code_signature: Option<&str>,
+        results_signature: Option<&str>,
+        has_results: bool,
+        trailing: bool,
+        results: Option<Value>,
+    ) -> Reply {
+        Reply {
+            code: 0,
+            results,
+            wire_valid: strict_response_shape(
+                code_signature,
+                results_signature,
+                has_results,
+                trailing,
+            ),
+        }
+    }
+
+    #[test]
+    fn strict_shape_requires_exact_response_arguments() {
+        assert!(strict_response_shape(Some("u"), Some("a{sv}"), true, false));
+        assert!(!strict_response_shape(Some("u"), None, false, false));
+        assert!(!strict_response_shape(Some("u"), Some("a{sv}"), true, true));
+        assert!(!strict_response_shape(Some("i"), Some("a{sv}"), true, false));
+        assert!(!strict_response_shape(Some("u"), Some("a{ss}"), true, false));
+        assert!(!strict_response_shape(None, Some("a{sv}"), true, false));
+    }
+
+    #[test]
+    fn strict_delivery_accepts_valid_empty_results_only() {
+        let valid = reply(
+            Some("u"),
+            Some("a{sv}"),
+            true,
+            false,
+            Some(Value::Dict(Vec::new())),
+        );
+        assert!(matches!(
+            delivery_v2_from_reply(valid),
+            DeliveryOutcomeV2::Delivered
+        ));
+
+        let malformed = [
+            reply(Some("u"), None, false, false, None),
+            reply(
+                Some("u"),
+                Some("a{sv}"),
+                true,
+                true,
+                Some(Value::Dict(Vec::new())),
+            ),
+            reply(
+                Some("u"),
+                Some("a{ss}"),
+                true,
+                false,
+                Some(Value::Dict(Vec::new())),
+            ),
+            reply(
+                Some("u"),
+                Some("a{sv}"),
+                true,
+                false,
+                Some(Value::Str("not a dictionary".into())),
+            ),
+        ];
+        for reply in malformed {
+            assert!(matches!(
+                delivery_v2_from_reply(reply),
+                DeliveryOutcomeV2::Failed
+            ));
+        }
+    }
+
+    fn save_request() -> FileChooserRequest {
+        FileChooserRequest {
+            save: true,
+            multiple: false,
+            directory: false,
+            title: "Save PostScript".into(),
+            current_folder: None,
+            current_name: Some("document.ps".into()),
+            filters: vec![("PostScript".into(), vec!["*.ps".into()])],
+            current_filter: Some(0),
+            strict: true,
+        }
+    }
+
+    fn chooser_results(uris: Value) -> Value {
+        Value::Dict(vec![("uris".into(), uris)])
+    }
+
+    fn chooser_reply(results: Option<Value>, wire_valid: bool) -> Reply {
+        Reply { code: 0, results, wire_valid }
+    }
+
+    #[test]
+    fn strict_save_accepts_one_uri_and_valid_optional_filter() {
+        let results = Value::Dict(vec![
+            (
+                "uris".into(),
+                Value::Array(vec![Value::Str("file:///tmp/fresh.ps".into())]),
+            ),
+            (
+                "current_filter".into(),
+                Value::Struct(vec![Value::Str("PostScript".into()), Value::Array(Vec::new())]),
+            ),
+        ]);
+        let outcome = file_chooser_v2_from_reply(
+            Ok(chooser_reply(Some(results), true)),
+            &save_request(),
+        );
+        match outcome {
+            FileChooserOutcome::Chosen { uris, filter_index } => {
+                assert_eq!(uris, vec!["file:///tmp/fresh.ps".to_string()]);
+                assert_eq!(filter_index, Some(0));
+            }
+            _ => panic!("valid SaveFile reply was rejected"),
+        }
+
+        let without_filter = chooser_results(Value::Array(vec![Value::Str(
+            "file:///tmp/fresh.ps".into(),
+        )]));
+        let outcome = file_chooser_v2_from_reply(
+            Ok(chooser_reply(Some(without_filter), true)),
+            &save_request(),
+        );
+        match outcome {
+            FileChooserOutcome::Chosen { filter_index, .. } => {
+                assert_eq!(filter_index, None)
+            }
+            _ => panic!("an omitted optional filter was rejected"),
+        }
+    }
+
+    #[test]
+    fn strict_save_rejects_ambiguous_wire_results() {
+        let one = || Value::Array(vec![Value::Str("file:///tmp/fresh.ps".into())]);
+        let valid = || chooser_results(one());
+        let malformed = vec![
+            chooser_reply(None, false),
+            chooser_reply(Some(valid()), false),
+            chooser_reply(Some(Value::Dict(Vec::new())), true),
+            chooser_reply(
+                Some(Value::Dict(vec![
+                    ("uris".into(), one()),
+                    ("uris".into(), one()),
+                ])),
+                true,
+            ),
+            chooser_reply(
+                Some(chooser_results(Value::Array(vec![
+                    Value::Str("file:///tmp/one.ps".into()),
+                    Value::Str("file:///tmp/two.ps".into()),
+                ]))),
+                true,
+            ),
+            chooser_reply(Some(chooser_results(Value::Array(Vec::new()))), true),
+            chooser_reply(
+                Some(chooser_results(Value::Array(vec![Value::Str(String::new())]))),
+                true,
+            ),
+            chooser_reply(
+                Some(Value::Dict(vec![
+                    ("uris".into(), one()),
+                    (
+                        "current_filter".into(),
+                        Value::Struct(vec![
+                            Value::Str("Other".into()),
+                            Value::Array(Vec::new()),
+                        ]),
+                    ),
+                ])),
+                true,
+            ),
+        ];
+        for reply in malformed {
+            assert!(matches!(
+                file_chooser_v2_from_reply(Ok(reply), &save_request()),
+                FileChooserOutcome::Invalid
+            ));
+        }
+    }
+
+    #[test]
+    fn strict_save_distinguishes_failure_and_cancellation() {
+        assert!(matches!(
+            file_chooser_v2_from_reply(Err(Failure::Unsupported), &save_request()),
+            FileChooserOutcome::Unsupported
+        ));
+        assert!(matches!(
+            file_chooser_v2_from_reply(Err(Failure::NoAnswer), &save_request()),
+            FileChooserOutcome::NoAnswer
+        ));
+        assert!(matches!(
+            file_chooser_v2_from_reply(Err(Failure::Failed), &save_request()),
+            FileChooserOutcome::Failed
+        ));
+        let mut cancelled = chooser_reply(Some(Value::Dict(Vec::new())), true);
+        cancelled.code = 1;
+        assert!(matches!(
+            file_chooser_v2_from_reply(Ok(cancelled), &save_request()),
+            FileChooserOutcome::Cancelled
+        ));
+        let mut failed = chooser_reply(Some(Value::Dict(Vec::new())), true);
+        failed.code = 2;
+        assert!(matches!(
+            file_chooser_v2_from_reply(Ok(failed), &save_request()),
+            FileChooserOutcome::Failed
+        ));
+    }
+
+    #[test]
+    fn legacy_chooser_keeps_tolerant_reply_handling() {
+        let mut request = save_request();
+        request.strict = false;
+        let results = chooser_results(Value::Array(vec![Value::Str(
+            "file:///tmp/legacy.ps".into(),
+        )]));
+        let outcome = file_chooser_legacy_from_reply(
+            Ok(chooser_reply(Some(results), false)),
+            &request,
+        );
+        assert!(matches!(outcome, FileChooserOutcome::Chosen { .. }));
+        assert!(matches!(
+            file_chooser_legacy_from_reply(Ok(chooser_reply(None, false)), &request),
+            FileChooserOutcome::Cancelled
+        ));
+    }
+
+    #[test]
+    fn legacy_missing_results_keep_their_old_default() {
+        let reply = Reply { code: 0, results: None, wire_valid: false };
+        assert_eq!(reply.legacy_results(), Value::Dict(Vec::new()));
+        assert!(reply.v2_results().is_none());
+    }
+
+    type NewSignal = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    ) -> *mut DBusMessage;
+
+    #[derive(Clone, Copy)]
+    enum WireCase {
+        Valid,
+        Missing,
+        Trailing,
+        WrongDictionary,
+    }
+
+    unsafe fn isolated_response(
+        lib: &Libdbus,
+        new_signal: NewSignal,
+        case: WireCase,
+    ) -> *mut DBusMessage {
+        let message = new_signal(
+            c"/test".as_ptr(),
+            c"org.example.Test".as_ptr(),
+            c"Response".as_ptr(),
+        );
+        assert!(!message.is_null());
+        let mut top = DBusMessageIter::new();
+        (lib.message_iter_init_append)(message, &mut top);
+        let code = 0u32;
+        (lib.message_iter_append_basic)(
+            &mut top,
+            DBUS_TYPE_UINT32,
+            &code as *const u32 as *const c_void,
+        );
+        if !matches!(case, WireCase::Missing) {
+            let mut array = DBusMessageIter::new();
+            let signature = match case {
+                WireCase::WrongDictionary => c"{ss}",
+                _ => c"{sv}",
+            };
+            (lib.message_iter_open_container)(
+                &mut top,
+                DBUS_TYPE_ARRAY,
+                signature.as_ptr(),
+                &mut array,
+            );
+            (lib.message_iter_close_container)(&mut top, &mut array);
+        }
+        if matches!(case, WireCase::Trailing) {
+            append_string(lib, &mut top, "trailing");
+        }
+        message
+    }
+
+    #[test]
+    fn isolated_response_parser_enforces_strict_wire_shape() {
+        let Some(lib) = libdbus() else {
+            return;
+        };
+        if lib.message_iter_get_signature.is_none() || lib.dbus_free.is_none() {
+            return;
+        }
+        unsafe {
+            // Local message construction only; no bus connection is made.
+            let symbol = dlsym(lib._handle, c"dbus_message_new_signal".as_ptr());
+            assert!(!symbol.is_null());
+            let new_signal: NewSignal = std::mem::transmute(symbol);
+            for case in [
+                WireCase::Valid,
+                WireCase::Missing,
+                WireCase::Trailing,
+                WireCase::WrongDictionary,
+            ] {
+                let message = isolated_response(lib, new_signal, case);
+                let reply = parse_response(lib, message).unwrap();
+                (lib.message_unref)(message);
+                match case {
+                    WireCase::Valid => {
+                        assert!(reply.wire_valid);
+                        assert!(reply.v2_results().is_some());
+                        assert!(matches!(
+                            delivery_v2_from_reply(reply),
+                            DeliveryOutcomeV2::Delivered
+                        ));
+                    }
+                    WireCase::Missing => {
+                        assert!(!reply.wire_valid);
+                        assert!(reply.results.is_none());
+                        assert_eq!(reply.legacy_results(), Value::Dict(Vec::new()));
+                        assert!(matches!(
+                            delivery_v2_from_reply(reply),
+                            DeliveryOutcomeV2::Failed
+                        ));
+                    }
+                    WireCase::Trailing | WireCase::WrongDictionary => {
+                        assert!(!reply.wire_valid);
+                        assert!(matches!(
+                            delivery_v2_from_reply(reply),
+                            DeliveryOutcomeV2::Failed
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
