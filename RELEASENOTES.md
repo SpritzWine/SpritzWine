@@ -4,6 +4,29 @@ the top. Cutting a release only replaces that header with the version (the
 consumer tag, e.g. "SpritzWine 11.21-6") and starts a fresh unreleased section.
 -->
 
+# SpritzWine 11.21-7
+
+Printing through the desktop portal grows up, and one audio regression in
+Media Foundation is fixed.
+
+## Changed
+
+- **Print portal routing.** The Rust print dialog routes jobs through the
+  XDG print portal with an approval step, and carries the portal's print
+  reference through the spooler, so a job the portal rejects is aborted
+  instead of left half-printed.
+- **PostScript mismatches ask again.** When the chosen destination cannot
+  take the PostScript a program produced, the dialog asks for the scope and
+  a fresh destination rather than sending it anyway.
+
+## Fixed
+
+- **Last printed page.** Ending a document now completes the pending page
+  first, so the final page is no longer dropped.
+- **Audio valid bits in Media Foundation.** A media type without a
+  samples-per-block attribute no longer zeroes the valid-bits field, which
+  broke some PCM streams.
+
 # SpritzWine 11.21-6
 
 SpritzWine moves from Wine 11.13 to Wine 11.21: eight upstream releases, with
