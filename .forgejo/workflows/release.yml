@@ -110,9 +110,11 @@ jobs:
                     "$FORGEJO_REF_NAME" \
                     "$(git rev-parse HEAD)" \
                     "$(git rev-parse HEAD:wine 2>/dev/null || echo '?')")
-          command -v jq >/dev/null || { dnf install -y -q jq; } >/dev/null 2>&1
-          payload=$(jq -n --arg tag "$FORGEJO_REF_NAME" --arg body "$notes" --argjson pre "$pre" \
-                    '{tag_name:$tag, name:$tag, prerelease:$pre, body:$body}')
+          # The build image has python3 but no jq, and a release must not depend on dnf.
+          payload=$(TAG="$FORGEJO_REF_NAME" BODY="$notes" PRE="$pre" python3 -c '
+          import json, os
+          print(json.dumps({"tag_name": os.environ["TAG"], "name": os.environ["TAG"],
+                            "prerelease": os.environ["PRE"] == "true", "body": os.environ["BODY"]}))')
           resp=$(curl -sf -X POST "$api/releases" -H @"$hdr" \
                    -H "Content-Type: application/json" -d "$payload" \
                  || curl -sf "$api/releases/tags/$FORGEJO_REF_NAME" -H @"$hdr" || true)
