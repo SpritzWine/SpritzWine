@@ -28,7 +28,9 @@ jobs:
   release:
     runs-on: spritzwine-local
     container:
-      image: spritzwine-build:fedora44
+      # Repo/org variable SPRITZWINE_BUILD_IMAGE names a registry copy of the image (see
+      # ci/rebuild.sh); unset, the runner uses the local tag.
+      image: ${{ vars.SPRITZWINE_BUILD_IMAGE || 'spritzwine-build:fedora44' }}
     env:
       SRC: /cache/spritzwine/src
       CARGO_HOME: /cache/cargo
@@ -62,7 +64,7 @@ jobs:
           want=$(cat ci/build-env.sha256)
           have=$(cat /etc/spritzwine/build-env.sha256 2>/dev/null || echo "MISSING (image predates stamp-baking)")
           if [ "$want" != "$have" ]; then
-            echo "The runner's spritzwine-build:fedora44 image does not match this commit." >&2
+            echo "The runner's ${{ vars.SPRITZWINE_BUILD_IMAGE || 'spritzwine-build:fedora44' }} image does not match this commit." >&2
             echo "  repo stamp:  $want" >&2
             echo "  image stamp: $have" >&2
             echo "Rebuild it on the runner host from THIS commit:" >&2

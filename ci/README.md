@@ -47,6 +47,11 @@ Build it on the runner host, and re-stamp whenever the Dockerfile changes:
 (The order matters — the stamp is baked into the image as its last layer — which is exactly
 why it is a script and not two commands to remember.)
 
+A runner with an image registry can keep the image there instead: export
+`SPRITZWINE_BUILD_IMAGE=<registry>/spritzwine/build:fedora44` before `./ci/rebuild.sh` (it then
+pushes after verifying), and set a Forgejo Actions variable of the same name. Without the
+variable the workflows use the local tag above.
+
 `force_pull: false` on the runner means the **locally built** tag is used as-is, never pulled.
 Staleness is caught twice, at two different layers:
 

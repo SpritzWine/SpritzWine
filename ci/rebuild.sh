@@ -12,7 +12,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TAG=spritzwine-build:fedora44
+# Set SPRITZWINE_BUILD_IMAGE (the same name as the CI variable) to build into a registry
+# instead of the local tag; the image is then pushed after it is verified.
+TAG=${SPRITZWINE_BUILD_IMAGE:-spritzwine-build:fedora44}
 STAMP=ci/build-env.sha256
 
 old=$(cat "$STAMP" 2>/dev/null || echo "(none)")
@@ -35,6 +37,9 @@ if [ "$baked" != "$new" ]; then
     exit 1
 fi
 echo "ok: $TAG carries stamp $baked"
+if [ -n "${SPRITZWINE_BUILD_IMAGE:-}" ]; then
+    docker push "$TAG"
+fi
 
 # Each rebuild orphans the previous image's unique layers as dangling <none> images; a few
 # rebuilds quietly eat the host's disk. Prune ONLY dangling images -- tagged ones (this tag,
