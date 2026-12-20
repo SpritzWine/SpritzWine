@@ -45,6 +45,10 @@ jobs:
           git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_SHA" \
             || git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_REF"
           git -C "$SRC" reset -q --hard FETCH_HEAD
+          # A release builds cold: the reused tree once linked comdlg32.so against a Rust
+          # lib without the v2 portal symbols. ccache and CARGO_HOME keep this cheap.
+          git -C "$SRC" clean -ffdxq
+          git -C "$SRC" submodule foreach -q --recursive 'git clean -ffdxq && git reset -q --hard'
 
       - name: Assert the build image matches this commit
         # force_pull is off and the tag is local, so the runner CANNOT know its image is
