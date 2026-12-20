@@ -52,8 +52,13 @@ jobs:
           mkdir -p "$SRC"
           [ -d "$SRC/.git" ] || git init -q "$SRC"
           url="$FORGEJO_SERVER_URL/$FORGEJO_REPOSITORY"
-          git -C "$SRC" fetch -q --tags "$url" "$FORGEJO_SHA" \
-            || git -C "$SRC" fetch -q --tags "$url" "$FORGEJO_REF"
+          # --force on --tags: re-cut release tags would otherwise make `fetch --tags` refuse to
+          # clobber the persistent tree's old tag (exit 1) and fail the Sync under set -e.
+          # --no-recurse-submodules: a recursive fetch asks the wine remote for every pin the
+          # incoming commits ever recorded; one restacked-away pin ("not our ref") fails it.
+          # build.sh fetches the one pin this commit needs.
+          git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_SHA" \
+            || git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_REF"
           git -C "$SRC" reset -q --hard FETCH_HEAD
           git -C "$SRC" log -1 --format='building %h %s'
 

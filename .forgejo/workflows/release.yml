@@ -40,8 +40,8 @@ jobs:
           mkdir -p "$SRC"
           [ -d "$SRC/.git" ] || git init -q "$SRC"
           url="$FORGEJO_SERVER_URL/$FORGEJO_REPOSITORY"
-          git -C "$SRC" fetch -q --tags --force "$url" "$FORGEJO_SHA" \
-            || git -C "$SRC" fetch -q --tags --force "$url" "$FORGEJO_REF"
+          git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_SHA" \
+            || git -C "$SRC" fetch -q --no-recurse-submodules --tags --force "$url" "$FORGEJO_REF"
           git -C "$SRC" reset -q --hard FETCH_HEAD
           # A release builds cold: the reused tree once linked comdlg32.so against a Rust
           # lib without the v2 portal symbols. ccache and CARGO_HOME keep this cheap.
