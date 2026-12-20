@@ -5,5 +5,8 @@
 # nightly default silently breaks build.sh step 3 otherwise). rustup
 # auto-installs the listed targets on first use.
 [toolchain]
-channel = "stable"
+# A fixed release, not "stable": cargo 1.100 stopped copying cdylibs into
+# release/deps, where wine's configure links them from. Keep in step with
+# ci/build-env.Dockerfile.
+channel = "1.99.1"
 targets = ["i686-pc-windows-gnullvm", "x86_64-pc-windows-gnullvm"]

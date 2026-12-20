@@ -79,10 +79,11 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     PATH=/usr/local/cargo/bin:$PATH \
     LIBCLANG_PATH=/usr/lib64
 
+# 1.99.1 matches rust/rust-toolchain.toml.
 # The two PE targets are the new-WoW64 bet: the PE-side Rust staticlibs are REAL PE, one
 # build per arch, via clang/lld's *-pc-windows-gnullvm targets. No mingw anywhere.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal \
+      | sh -s -- -y --no-modify-path --default-toolchain 1.99.1 --profile minimal \
  && rustup target add i686-pc-windows-gnullvm x86_64-pc-windows-gnullvm \
  && chmod -R a+w "$RUSTUP_HOME" "$CARGO_HOME"
 
